@@ -1027,7 +1027,7 @@ function FinancialAssistantPage({ tools, question, setQuestion, result, busy, on
           </article>)}
         </div>}
         <form className="ws-ask ws-assistant-form" onSubmit={event => onAsk(event, attachment)}>
-          <input ref={attachmentInputRef} className="ws-assistant-file-input" type="file" accept={imageMode ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png"} onChange={event => { onAttachmentChange(event.target.files?.[0]); event.target.value = ""; }}/>
+          <input ref={attachmentInputRef} className="ws-assistant-file-input" type="file" accept={imageMode ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "application/pdf,image/jpeg,image/png,text/plain,text/markdown,text/csv,application/json,.pdf,.jpg,.jpeg,.png,.txt,.md,.markdown,.csv,.json,.log"} onChange={event => { onAttachmentChange(event.target.files?.[0]); event.target.value = ""; }}/>
           <textarea aria-label={imageMode ? "Image prompt" : "Your message"} id="financial-assistant-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !deviceBusy && (question.trim() || attachment)) event.currentTarget.form?.requestSubmit(); } }} placeholder={imageMode ? "Describe the image you want Invoice AI to create…" : "Ask anything about your invoices, payments or business…"}/>
           {attachment && <div className="ws-assistant-attachment-chip"><Paperclip/><span>{attachment.name}<small>{(attachment.size / 1024 / 1024).toFixed(1)} MB · Attached for this question</small></span><button type="button" onClick={onAttachmentRemove} aria-label="Remove attachment"><X/></button></div>}
           {attachmentError && <p className="ws-error ws-assistant-file-error">{attachmentError}</p>}
@@ -1193,8 +1193,8 @@ export default function Workspace({ path, navigate }) {
   const handleAssistantFileChange = file => {
     setAssistantFileError("");
     if (!file) return;
-    const accepted = ["application/pdf", "image/jpeg", "image/png"].includes(file.type) || /\.(pdf|jpe?g|png)$/i.test(file.name);
-    if (!accepted) { setAssistantFile(null); setAssistantFileError("Attach a PDF, JPG or PNG file."); return; }
+    const accepted = ["application/pdf", "image/jpeg", "image/png", "text/plain", "text/markdown", "text/csv", "application/json"].includes(file.type) || /\.(pdf|jpe?g|png|txt|md|markdown|csv|json|log)$/i.test(file.name);
+    if (!accepted) { setAssistantFile(null); setAssistantFileError("Attach a PDF, JPG, PNG, TXT, CSV, Markdown or JSON file."); return; }
     if (file.size > 5 * 1024 * 1024) { setAssistantFile(null); setAssistantFileError("This file is larger than the 5 MB limit."); return; }
     setAssistantFile(file);
   };

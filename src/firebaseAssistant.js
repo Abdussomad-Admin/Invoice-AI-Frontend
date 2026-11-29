@@ -4,6 +4,7 @@ import { getFirebaseRuntime } from "./firebaseRuntime";
 const MODEL = "gemini-3.8-flash";
 const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 const IMAGE_MODEL = "gemini-nano-banana-2.1";
+const IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-image";
 const MAX_TOOL_CALLS_PER_ROUND = 4;
 const MAX_EXTRACTION_FILE_BYTES = 5 * 1024 * 1024;
 const WORKSPACE_ANSWER_TIMEOUT_MS = 120_000;
@@ -163,7 +164,7 @@ export async function askFirebaseAssistant(question, conversationHistory = [], o
       : [];
     let chat = runtime.getGenerativeModel(runtime.ai, { ...modelOptions, model: session.model || MODEL }).startChat({ history });
     const request = file
-      ? [text || `Please review the attached file and summarize its relevant financial details. File name: ${file.name}`, await fileAsInlineData(file)]
+      ? [text || `Please review the attached file and summarize its relevant details. File name: ${file.name}`, await assistantFilePart(file)]
       : text;
     let response;
     try {
@@ -236,26 +237,45 @@ export async function generateAssistantImage(prompt, referenceImage = null) {
   }
 
   const runtime = await getFirebaseRuntime();
-  const model = runtime.getGenerativeModel(runtime.ai, {
-    model: IMAGE_MODEL,
-    generationConfig: {
-      responseModalities: [runtime.ResponseModality.TEXT, runtime.ResponseModality.IMAGE],
-      imageConfig: { aspectRatio: "1:1", imageSize: "1K" }
-    }
-  });
   const promptParts = [description];
   if (referenceImage) promptParts.push(await fileAsInlineData(referenceImage));
-  const result = await model.generateContent(promptParts);
-  const parts = result.response.candidates?.flatMap(candidate => candidate.content?.parts || []) || [];
-  const imagePart = parts.find(part => part.inlineData?.data && String(part.inlineData.mimeType || "").startsWith("image/"));
-  if (!imagePart) {
-    throw new Error("No image was generated. Please revise the prompt and try again.");
+  let lastError;
+  for (const modelName of [IMAGE_MODEL, IMAGE_FALLBACK_MODEL]) {
+    try {
+      const model = runtime.getGenerativeModel(runtime.ai, {
+        model: modelName,
+        generationConfig: {
+          responseModalities: [runtime.ResponseModality.TEXT, runtime.ResponseModality.IMAGE],
+          imageConfig: { aspectRatio: "1:1", imageSize: "1K" }
+        }
+      });
+      const result = await model.generateContent(promptParts);
+      const parts = result.response.candidates?.flatMap(candidate => candidate.content?.parts || []) || [];
+      const imagePart = parts.find(part => part.inlineData?.data && String(part.inlineData.mimeType || "").startsWith("image/"));
+      if (!imagePart) throw new Error("No image was generated. Please revise the prompt and try again.");
+      return {
+        imageDataUrl: `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`,
+        text: parts.map(part => part.text || "").filter(Boolean).join("\n").trim() || "Here’s the image I created.",
+        mimeType: imagePart.inlineData.mimeType
+      };
+    } catch (error) {
+      lastError = error;
+      if (!isTransientModelError(error) || modelName === IMAGE_FALLBACK_MODEL) throw error;
+    }
   }
-  return {
-    imageDataUrl: `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`,
-    text: parts.map(part => part.text || "").filter(Boolean).join("\n").trim() || "Here’s the image I created.",
-    mimeType: imagePart.inlineData.mimeType
-  };
+  throw lastError || new Error("Image creation failed. Please try again later.");
+}
+
+const ASSISTANT_TEXT_FILE_EXTENSIONS = /\.(txt|md|markdown|csv|json|log)$/i;
+const ASSISTANT_TEXT_FILE_TYPES = new Set(["text/plain", "text/markdown", "text/csv", "application/json"]);
+const MAX_ASSISTANT_TEXT_CHARS = 250_000;
+
+async function assistantFilePart(file) {
+  const isText = ASSISTANT_TEXT_FILE_TYPES.has(file.type) || ASSISTANT_TEXT_FILE_EXTENSIONS.test(file.name);
+  if (!isText) return fileAsInlineData(file);
+  const contents = await file.text();
+  if (!contents.trim()) throw new Error("That file is empty. Choose a file with text to analyze.");
+  return { text: `\n\n[Attached text file: ${file.name}]\n${contents.slice(0, MAX_ASSISTANT_TEXT_CHARS)}${contents.length > MAX_ASSISTANT_TEXT_CHARS ? "\n[File text was shortened to fit the assistant request.]" : ""}` };
 }
 
 function fileAsInlineData(file) {
