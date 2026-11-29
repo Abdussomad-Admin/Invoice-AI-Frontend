@@ -6,7 +6,8 @@ const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 const IMAGE_MODEL = "gemini-nano-banana-2.1";
 const MAX_TOOL_CALLS_PER_ROUND = 4;
 const MAX_EXTRACTION_FILE_BYTES = 5 * 1024 * 1024;
-const WORKSPACE_ANSWER_TIMEOUT_MS = 90_000;
+const WORKSPACE_ANSWER_TIMEOUT_MS = 120_000;
+const MODEL_CALL_TIMEOUT_MS = 30_000;
 
 export function friendlyAssistantError(error, mode = "chat") {
   const message = String(error?.message || error || "").trim();
@@ -86,8 +87,8 @@ function toFirebaseFunction(tool, Schema, SchemaType) {
 }
 
 function isTransientModelError(error) {
-  return /\b(429|500|502|503|504)\b|high demand|overload|resource exhausted|temporarily unavailable/i
-    .test(`${error?.message || ""} ${error?.code || ""}`);
+  return /\b(429|500|502|503|504)\b|high demand|overload|resource exhausted|temporarily unavailable|timeout|timed out/i
+    .test(`${error?.name || ""} ${error?.message || ""} ${error?.code || ""}`);
 }
 
 async function runFinancialTool(call, allowedNames, signal) {
@@ -108,18 +109,31 @@ async function runFinancialTool(call, allowedNames, signal) {
 }
 
 async function sendMessageStream(chat, request, onText, signal) {
-  const result = await chat.sendMessageStream(request, { signal });
-  let text = "";
-  for await (const chunk of result.stream) {
-    const part = chunk.candidates?.flatMap(candidate => candidate.content?.parts || []).map(item => item.text || "").join("") || "";
-    if (part) {
-      text += part;
-      onText?.(text);
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort(signal.reason || new DOMException("The assistant request timed out.", "TimeoutError"));
+  if (signal.aborted) abortFromParent();
+  else signal.addEventListener("abort", abortFromParent, { once: true });
+  const timeoutId = setTimeout(() => controller.abort(new DOMException("The model response timed out.", "TimeoutError")), MODEL_CALL_TIMEOUT_MS);
+  try {
+    const result = await chat.sendMessageStream(request, { signal: controller.signal });
+    let text = "";
+    for await (const chunk of result.stream) {
+      const part = chunk.candidates?.flatMap(candidate => candidate.content?.parts || []).map(item => item.text || "").join("") || "";
+      if (part) {
+        text += part;
+        onText?.(text);
+      }
     }
+    // sendMessageStream resolves directly to EnhancedGenerateContentResponse,
+    // while the non-streaming SDK wraps it as `{ response }`. Keep one shape here.
+    return { response: await result.response };
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason || error;
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+    signal.removeEventListener("abort", abortFromParent);
   }
-  // sendMessageStream resolves directly to EnhancedGenerateContentResponse,
-  // while the non-streaming SDK wraps it as `{ response }`. Keep one shape here.
-  return { response: await result.response };
 }
 
 export async function askFirebaseAssistant(question, conversationHistory = [], onText, file = null) {
