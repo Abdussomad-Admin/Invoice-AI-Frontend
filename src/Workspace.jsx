@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Bot, Building2, CalendarDays, ChartNoAxesCombined, CheckCircle2, ChevronDown, CircleDollarSign, CircleHelp, Clock3, CreditCard, Database, Download, FileDown, FileText, Home, ImagePlus, Landmark, LayoutDashboard, LogOut, Menu, Paperclip, Plus, RefreshCw, Repeat, Search, Send, Settings, Share2, Shield, Sparkles, Upload, Users, WalletCards, X, Zap } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Bot, Building2, CalendarDays, ChartNoAxesCombined, CheckCircle2, ChevronDown, CircleDollarSign, CircleHelp, Clock3, Copy, CreditCard, Database, Download, FileDown, FileText, Home, ImagePlus, Landmark, LayoutDashboard, LogOut, Menu, Paperclip, Plus, RefreshCw, Repeat, Search, Send, Settings, Share2, Shield, Sparkles, Upload, Users, WalletCards, X, Zap } from "lucide-react";
 import { api, apiBlob, clearSession, friendlyErrorMessage } from "./api";
 import { buildCreditReadiness } from "./creditReadiness";
 import { askFirebaseAssistant, extractSupplierBillWithFirebase, friendlyAssistantError, generateAssistantImage } from "./firebaseAssistant";
@@ -892,20 +892,40 @@ function AssistantFinancialVisualization({ result, navigate }) {
   </section>;
 }
 
+function assistantInline(text) {
+  return String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) =>
+    /^\*\*[^*]+\*\*$/.test(part) ? <strong key={index}>{part.slice(2, -2)}</strong>
+      : /^`[^`]+`$/.test(part) ? <code key={index}>{part.slice(1, -1)}</code> : part);
+}
+
 function AssistantResponseText({ text }) {
-  const lines = String(text || "").split("\n");
+  const lines = String(text || "").split(/\r?\n/);
+  const isTable = index => lines[index].includes("|") && index + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1]);
+  const bullet = /^\s*[-*•]\s+(.*)$/, numbered = /^\s*(\d+)[.)]\s+(.*)$/, heading = /^\s*#{1,6}\s+(.*)$/;
   const blocks = [];
   for (let i = 0; i < lines.length;) {
-    if (lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
+    const key = `block-${i}`;
+    if (!lines[i].trim() || /^\s*([-*_])\1{2,}\s*$/.test(lines[i])) { i += 1; continue; }
+    if (isTable(i)) {
       const cells = line => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
       const headers = cells(lines[i]); i += 2;
       const rows = [];
       while (i < lines.length && lines[i].includes("|")) rows.push(cells(lines[i++]));
-      blocks.push(<div className="ws-assistant-table-wrap" key={`table-${i}`}><table><thead><tr>{headers.map((cell,index)=><th key={index}>{cell}</th>)}</tr></thead><tbody>{rows.map((row,rowIndex)=><tr key={rowIndex}>{headers.map((_,index)=><td key={index}>{row[index] || "—"}</td>)}</tr>)}</tbody></table></div>);
+      blocks.push(<div className="ws-assistant-table-wrap" key={key}><table><thead><tr>{headers.map((cell,index)=><th key={index}>{assistantInline(cell)}</th>)}</tr></thead><tbody>{rows.map((row,rowIndex)=><tr key={rowIndex}>{headers.map((_,index)=><td key={index}>{assistantInline(row[index] || "—")}</td>)}</tr>)}</tbody></table></div>);
+    } else if (heading.test(lines[i])) {
+      blocks.push(<h4 key={key}>{assistantInline(lines[i++].match(heading)[1])}</h4>);
+    } else if (bullet.test(lines[i])) {
+      const items = [];
+      while (i < lines.length && bullet.test(lines[i])) items.push(lines[i++].match(bullet)[1]);
+      blocks.push(<ul key={key}>{items.map((item,index)=><li key={index}>{assistantInline(item)}</li>)}</ul>);
+    } else if (numbered.test(lines[i])) {
+      const start = Number(lines[i].match(numbered)[1]), items = [];
+      while (i < lines.length && numbered.test(lines[i])) items.push(lines[i++].match(numbered)[2]);
+      blocks.push(<ol key={key} start={start}>{items.map((item,index)=><li key={index}>{assistantInline(item)}</li>)}</ol>);
     } else {
       const paragraph = [];
-      while (i < lines.length && !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1]))) paragraph.push(lines[i++]);
-      if (paragraph.some(line => line.trim())) blocks.push(<p key={`text-${i}`}>{paragraph.join("\n")}</p>);
+      while (i < lines.length && lines[i].trim() && !isTable(i) && !heading.test(lines[i]) && !bullet.test(lines[i]) && !numbered.test(lines[i])) paragraph.push(lines[i++]);
+      blocks.push(<p key={key}>{assistantInline(paragraph.join("\n"))}</p>);
     }
   }
   return <div className="ws-assistant-response-text">{blocks}</div>;
@@ -945,8 +965,8 @@ function FinancialAssistantPage({ tools, question, setQuestion, result, busy, on
   const conversationRef = useRef(null);
   const messageCountRef = useRef(messages.length);
   const followConversationRef = useRef(true);
-  const scrollbarTimerRef = useRef(null);
-  const [scrollbarVisible, setScrollbarVisible] = useState(false);
+  const questionRef = useRef(null);
+  const [copiedIndex, setCopiedIndex] = useState(null);
   const [deviceAvailability, setDeviceAvailability] = useState("checking");
   useEffect(() => {
     let active = true;
@@ -966,92 +986,109 @@ function FinancialAssistantPage({ tools, question, setQuestion, result, busy, on
     if (!conversation) return;
     if (messages.length > messageCountRef.current) followConversationRef.current = true;
     messageCountRef.current = messages.length;
+    if (messages.length === 0) { conversation.scrollTop = 0; return; }
     if (!followConversationRef.current) return;
     const frame = window.requestAnimationFrame(() => { conversation.scrollTop = conversation.scrollHeight; });
     return () => window.cancelAnimationFrame(frame);
   }, [messages, result]);
-  useEffect(() => () => window.clearTimeout(scrollbarTimerRef.current), []);
-  const showConversationScrollbar = () => {
-    setScrollbarVisible(true);
-    window.clearTimeout(scrollbarTimerRef.current);
-    scrollbarTimerRef.current = window.setTimeout(() => setScrollbarVisible(false), 650);
-  };
   const handleConversationScroll = event => {
     const element = event.currentTarget;
     followConversationRef.current = element.scrollHeight - element.clientHeight - element.scrollTop < 72;
   };
-  const prompts = ["Which invoices are overdue?", "How much did I receive this month?", "Compare my income and expenses."];
+  const prompts = [
+    [Clock3, "Overdue", "Which invoices are overdue?"],
+    [CircleDollarSign, "Money in", "How much did I receive this month?"],
+    [ChartNoAxesCombined, "Income and costs", "Compare my income and expenses."],
+    [CalendarDays, "Coming up", "Which supplier bills are due soon?"]
+  ];
   const availableTools = asList(tools);
   const toolNames = availableTools.map(tool => `${tool.name || ""} ${tool.title || ""} ${tool.description || ""}`.toLowerCase()).join(" ");
   const dataAreas = [
-    [FileText, "Invoices & payments", /invoice|payment|receivable|payable/.test(toolNames)],
-    [Users, "Clients & customers", /customer|client/.test(toolNames)],
-    [ChartNoAxesCombined, "Analytics & reports", /report|summary|forecast|comparison|profit|cash.?flow/.test(toolNames)],
-    [WalletCards, "Supplier bills & expenses", /supplier|bill|expense/.test(toolNames)],
-    [Sparkles, "Business insights", /insight|outlook|trend/.test(toolNames)]
+    [FileText, "Invoices and payments", /invoice|payment|receivable|payable/.test(toolNames)],
+    [Users, "Customers", /customer|client/.test(toolNames)],
+    [WalletCards, "Supplier bills and expenses", /supplier|bill|expense/.test(toolNames)],
+    [ChartNoAxesCombined, "Reports and cash flow", /report|summary|forecast|comparison|profit|cash.?flow/.test(toolNames)]
   ].filter(([, , connected]) => connected);
   const quickActions = [
-    [FileText, "Create invoice", "/app/invoice-new"],
-    [ChartNoAxesCombined, "View analytics", "/app/reports"],
-    [Users, "Manage clients", "/app/customers"],
+    [Plus, "Create invoice", "/app/invoice-new"],
+    [ChartNoAxesCombined, "View reports", "/app/reports"],
+    [Users, "Manage customers", "/app/customers"],
     [WalletCards, "Payment setup", "/app/payment-account"]
   ];
-  return <div className="ws-report-page ws-assistant-page">
-    <section className="ws-assistant-hero">
-      <div className="ws-assistant-hero-copy"><span>INVOICE AI ASSISTANT</span><h2>Your intelligent financial assistant</h2><p>Get insights, solve problems, and make smarter decisions with the records in your workspace.</p></div>
-      <div className="ws-assistant-hero-art" aria-hidden="true"><span className="hero-sparkles"><Sparkles/></span><span className="hero-bot"><Bot/></span><span className="hero-chart"><ChartNoAxesCombined/></span></div>
-    </section>
-    <div className="ws-assistant-layout">
-      <section className="ws-card ws-assistant-card">
-        <div className="ws-assistant-intro">
-          <span className="ws-assistant-icon"><Sparkles/></span>
-          <div><h3>Chat with Invoice AI</h3><p>Ask about your invoices, payments, clients and more.</p></div>
-          <button className="ws-button secondary ws-assistant-new-chat" type="button" onClick={onNewChat}>New chat</button>
-        </div>
-        {messages.length === 0 ? <div ref={conversationRef} className={`ws-assistant-conversation ws-assistant-empty-chat${scrollbarVisible ? " is-scrolling" : ""}`} onScroll={handleConversationScroll} onWheel={showConversationScrollbar} onTouchMove={showConversationScrollbar}>
-          <article className="ws-assistant-message model"><span className="ws-chat-avatar"><Sparkles/></span><div><b>Invoice AI</b><p>Hello! How can I help you with your business finances today?</p><p>Ask me about income, expenses, estimated profit, cash flow, overdue invoices, or bills.</p></div></article>
-          <div className="ws-assistant-suggestions">{prompts.map(prompt => <button className="ws-assistant-suggestion" type="button" key={prompt} onClick={() => setQuestion(prompt)}>{prompt}<ArrowUpRight/></button>)}</div>
-        </div> : <div ref={conversationRef} className={`ws-assistant-conversation${scrollbarVisible ? " is-scrolling" : ""}`} aria-live="polite" onScroll={handleConversationScroll} onWheel={showConversationScrollbar} onTouchMove={showConversationScrollbar}>
-          {messages.map((message, index) => <article className={`ws-assistant-message ${message.role}`} key={`${index}-${message.role}`}>
-            <span className="ws-chat-avatar">{message.role === "user" ? "You" : <Sparkles/>}</span>
-            <div>
-              <b>{message.role === "user" ? "You" : "Invoice AI"}</b>
-              {message.role === "model" ? (message.text ? <><AssistantResponseText text={message.text}/>{message.modeLabel && <small className="ws-assistant-run-mode">{message.modeLabel}</small>}{message.notice && <small className="ws-assistant-answer-note">{message.notice}</small>}</> : <p className="ws-assistant-thinking">{deviceBusy ? `Preparing the on-device model${deviceProgress > 0 ? ` · ${deviceProgress}%` : "…"}` : message.loadingLabel || (imageMode ? "Creating your image" : "Checking your records")}<span>{deviceBusy && deviceProgress > 0 ? "" : "…"}</span></p>) : <>
-                <p>{message.text}</p>
-                {message.attachmentName && <span className="ws-assistant-message-file"><Paperclip/>{message.attachmentName}</span>}
-              </>}
-              {message.imageDataUrl && <div className="ws-assistant-generated-image"><img src={message.imageDataUrl} alt={message.imageAlt || "Image generated by Invoice AI"}/><a href={message.imageDataUrl} download={`invoice-ai-image-${new Date().toISOString().slice(0, 10)}.${message.imageMimeType?.split("/")[1]?.replace("jpeg", "jpg") || "png"}`}><Download/> Download image</a></div>}
-              {message.role === "model" && message.text && <div className="ws-assistant-file-actions">{message.retryOptions && <button type="button" onClick={() => onAsk({ preventDefault() {} }, message.retryOptions.file, message.retryOptions)}><RefreshCw/> Try again</button>}<button type="button" onClick={() => downloadAssistantAnswer(message.text, "md")}><FileDown/> Download answer</button>{assistantTableCsv(message.text) && <button type="button" onClick={() => downloadAssistantAnswer(message.text, "csv")}><Download/> Download table CSV</button>}</div>}
-              {message.role === "model" && index === messages.length - 1 && result?.sources?.length > 0 && <AssistantFinancialVisualization result={result} navigate={navigate}/>}
+  const connected = availableTools.length > 0;
+  const working = busy || deviceBusy;
+  const aiProblem = !deviceConfigured || deviceAvailability === "not-configured" ? "The AI isn’t set up on this site yet, so it can’t answer questions right now."
+    : deviceAvailability === "firebase-error" ? "Couldn’t connect to the AI service. Refresh the page and try again." : "";
+  const onDeviceNote = deviceAvailability === "available" ? "If the cloud is unavailable, general questions can be answered on this device."
+    : deviceAvailability === "downloadable" || deviceAvailability === "downloading" ? "This browser can answer general questions offline after a one-time model download."
+    : deviceAvailability === "unsupported" || deviceAvailability === "unavailable" ? "This browser doesn’t support offline answers, so an internet connection is needed." : "";
+  const usePrompt = prompt => { setQuestion(prompt); questionRef.current?.focus(); };
+  const copyAnswer = async (text, index) => {
+    try { await navigator.clipboard.writeText(text); setCopiedIndex(index); window.setTimeout(() => setCopiedIndex(null), 1800); } catch { setCopiedIndex(null); }
+  };
+  return <div className="ws-ai">
+    <section className="ws-ai-chat" aria-label="Chat with Invoice AI">
+      <header className="ws-ai-header">
+        <span className="ws-ai-mark" aria-hidden="true"><Sparkles/></span>
+        <div><h2>Invoice AI</h2><p className={connected ? "connected" : "offline"}><i aria-hidden="true"/>{connected ? "Connected to your records" : "Records unavailable. Reload to reconnect."}</p></div>
+        <button className="ws-ai-new" type="button" aria-label="New chat" onClick={onNewChat} disabled={working || messages.length === 0}><Plus/> New chat</button>
+      </header>
+      <div ref={conversationRef} className="ws-ai-scroll" aria-live="polite" onScroll={handleConversationScroll}>
+        {messages.length === 0 ? <div className="ws-ai-welcome">
+          <span className="ws-ai-mark large" aria-hidden="true"><Sparkles/></span>
+          <h3>What would you like to know?</h3>
+          <p>Ask about your business in your own words. Invoice AI can read your records to answer, but it can’t change them.</p>
+          <div className="ws-ai-prompts">{prompts.map(([Icon, label, prompt]) => <button type="button" key={prompt} onClick={() => usePrompt(prompt)}><span className="ws-ai-prompt-icon" aria-hidden="true"><Icon/></span><span><small>{label}</small>{prompt}</span></button>)}</div>
+        </div> : <div className="ws-ai-thread">
+          {messages.map((message, index) => message.role === "user" ? <article className="ws-ai-message user" key={`${index}-user`} aria-label="You">
+            <p>{message.text}</p>
+            {message.attachmentName && <span className="ws-ai-message-file"><Paperclip/>{message.attachmentName}</span>}
+          </article> : <article className="ws-ai-message model" key={`${index}-model`} aria-label="Invoice AI">
+            <span className="ws-ai-mark small" aria-hidden="true"><Sparkles/></span>
+            <div className="ws-ai-answer">
+              {message.text ? <><AssistantResponseText text={message.text}/>{message.notice && <p className="ws-ai-notice">{message.notice}</p>}</> : <p className="ws-ai-thinking"><span className="ws-ai-dots" aria-hidden="true"><i/><i/><i/></span>{deviceBusy ? `Preparing the on-device model${deviceProgress > 0 ? ` · ${deviceProgress}%` : ""}` : message.loadingLabel || (imageMode ? "Creating your image" : "Checking your records")}</p>}
+              {message.imageDataUrl && <div className="ws-ai-image"><img src={message.imageDataUrl} alt={message.imageAlt || "Image generated by Invoice AI"}/><a href={message.imageDataUrl} download={`invoice-ai-image-${new Date().toISOString().slice(0, 10)}.${message.imageMimeType?.split("/")[1]?.replace("jpeg", "jpg") || "png"}`}><Download/> Download image</a></div>}
+              {index === messages.length - 1 && result?.sources?.length > 0 && <AssistantFinancialVisualization result={result} navigate={navigate}/>}
+              {message.text && <div className="ws-ai-actions">
+                {message.retryOptions && <button type="button" className="retry" onClick={() => onAsk({ preventDefault() {} }, message.retryOptions.file, message.retryOptions)}><RefreshCw/> Try again</button>}
+                {!message.retryOptions && <><button type="button" onClick={() => copyAnswer(message.text, index)}>{copiedIndex === index ? <CheckCircle2/> : <Copy/>}{copiedIndex === index ? "Copied" : "Copy"}</button>
+                <button type="button" onClick={() => downloadAssistantAnswer(message.text, "md")}><FileDown/> Download</button></>}
+                {assistantTableCsv(message.text) && <button type="button" onClick={() => downloadAssistantAnswer(message.text, "csv")}><Download/> Table as CSV</button>}
+                {message.modeLabel && <small>{message.modeLabel}</small>}
+              </div>}
             </div>
           </article>)}
         </div>}
-        <form className="ws-ask ws-assistant-form" onSubmit={event => onAsk(event, attachment)}>
-          <input ref={attachmentInputRef} className="ws-assistant-file-input" type="file" accept={imageMode ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "application/pdf,image/jpeg,image/png,text/plain,text/markdown,text/csv,application/json,.pdf,.jpg,.jpeg,.png,.txt,.md,.markdown,.csv,.json,.log"} onChange={event => { onAttachmentChange(event.target.files?.[0]); event.target.value = ""; }}/>
-          <textarea aria-label={imageMode ? "Image prompt" : "Your message"} id="financial-assistant-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!busy && !deviceBusy && (question.trim() || attachment)) event.currentTarget.form?.requestSubmit(); } }} placeholder={imageMode ? "Describe the image you want Invoice AI to create…" : "Ask anything about your invoices, payments or business…"}/>
-          {attachment && <div className="ws-assistant-attachment-chip"><Paperclip/><span>{attachment.name}<small>{(attachment.size / 1024 / 1024).toFixed(1)} MB · Attached for this question</small></span><button type="button" onClick={onAttachmentRemove} aria-label="Remove attachment"><X/></button></div>}
-          {attachmentError && <p className="ws-error ws-assistant-file-error">{attachmentError}</p>}
-          <div className="ws-assistant-form-footer"><small>{imageMode ? "Image prompts go to Google’s image model. Image generation requires Firebase billing." : "General questions use Firebase cloud AI first. Questions about your records use secure cloud tools."}</small><div className="ws-assistant-submit-actions">
-            <div className="ws-assistant-composer-tools" aria-label="Message tools">
-              <button className="ws-button secondary ws-assistant-icon-action ws-assistant-attach-button" type="button" aria-label="Attach file" data-tooltip="Attach file" title="Attach file" disabled={busy || deviceBusy} onClick={() => attachmentInputRef.current?.click()}><Paperclip/></button>
-              <button className={`ws-button secondary ws-assistant-icon-action ws-assistant-image-toggle${imageMode ? " active" : ""}`} type="button" aria-label={imageMode ? "Turn off image generation" : "Generate image"} data-tooltip={imageMode ? "Image mode on" : "Generate image"} title={imageMode ? "Image mode on" : "Generate image"} disabled={busy || deviceBusy} aria-pressed={imageMode} onClick={onToggleImageMode}><ImagePlus/></button>
-            </div>
-            <button className="ws-button primary ws-assistant-icon-action ws-assistant-send-action" type="submit" aria-label={busy ? (imageMode ? "Creating image" : "Waiting for Invoice AI") : imageMode ? "Create image" : "Send message"} data-tooltip={busy ? (imageMode ? "Creating image…" : "Working…") : imageMode ? "Create image" : "Send message"} title={busy ? (imageMode ? "Creating image…" : "Working…") : imageMode ? "Create image" : "Send message"} disabled={busy || deviceBusy || (!question.trim() && !attachment)}>{busy ? <RefreshCw className="ws-spin"/> : imageMode ? <ImagePlus/> : <Send/>}</button>
-          </div></div>
-          {!imageMode && <small className="ws-assistant-device-status" aria-live="polite">{!deviceConfigured || deviceAvailability === "not-configured" ? "Hybrid AI is not available right now." : deviceAvailability === "firebase-error" ? "Could not connect to Firebase AI. Refresh the page and try again." : deviceAvailability === "checking" ? "Checking on-device readiness…" : deviceAvailability === "unsupported" || deviceAvailability === "unavailable" ? "General questions use Firebase cloud AI. On-device help is not available in this browser." : deviceAvailability === "downloadable" || deviceAvailability === "downloading" ? "General questions use Firebase cloud AI first. On-device fallback may require a one-time model download." : deviceAvailability === "available" ? "General questions use Firebase cloud AI first, with on-device fallback if the cloud is unavailable. Workspace-record questions use secure cloud tools." : "General questions use Firebase cloud AI first; on-device help is used offline or if cloud AI is temporarily unavailable."}</small>}
-        </form>
+      </div>
+      <form className="ws-ai-composer" onSubmit={event => onAsk(event, attachment)}>
+        <input ref={attachmentInputRef} hidden type="file" accept={imageMode ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "application/pdf,image/jpeg,image/png,text/plain,text/markdown,text/csv,application/json,.pdf,.jpg,.jpeg,.png,.txt,.md,.markdown,.csv,.json,.log"} onChange={event => { onAttachmentChange(event.target.files?.[0]); event.target.value = ""; }}/>
+        {aiProblem && <p className="ws-ai-alert" role="status"><CircleHelp aria-hidden="true"/>{aiProblem}</p>}
+        <div className={`ws-ai-box${imageMode ? " image-mode" : ""}`}>
+          {attachment && <div className="ws-ai-attachment"><Paperclip aria-hidden="true"/><span><b>{attachment.name}</b><small>{(attachment.size / 1024 / 1024).toFixed(1)} MB</small></span><button type="button" onClick={onAttachmentRemove} aria-label="Remove attachment"><X/></button></div>}
+          <textarea ref={questionRef} rows={1} aria-label={imageMode ? "Image prompt" : "Your message"} id="financial-assistant-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!working && (question.trim() || attachment)) event.currentTarget.form?.requestSubmit(); } }} placeholder={imageMode ? "Describe the image you want…" : "Ask about your business…"}/>
+          <div className="ws-ai-tools">
+            <button type="button" title="PDF, JPG, PNG, text, CSV or JSON, up to 5 MB" disabled={working} onClick={() => attachmentInputRef.current?.click()}><Paperclip aria-hidden="true"/> Attach</button>
+            <button type="button" className={imageMode ? "active" : ""} title="Uses Google’s image model and needs Firebase billing" disabled={working} aria-pressed={imageMode} onClick={onToggleImageMode}><ImagePlus aria-hidden="true"/> Create image{imageMode && <X aria-hidden="true"/>}</button>
+            <button className="ws-ai-send" type="submit" aria-label={busy ? (imageMode ? "Creating image" : "Waiting for Invoice AI") : imageMode ? "Create image" : "Send message"} disabled={working || (!question.trim() && !attachment)}>{busy ? <RefreshCw className="ws-spin"/> : <Send/>}</button>
+          </div>
+        </div>
+        {attachmentError && <p className="ws-ai-file-error" role="alert">{attachmentError}</p>}
+        <div className="ws-ai-footnote"><span>AI can make mistakes. Check important figures against your records.</span>
+          <details><summary>How it works</summary><div>
+            <p><b>Your records:</b> read through secure, read-only tools, then explained by Google’s Gemini.</p>
+            <p><b>General questions:</b> answered by Gemini without looking at your records. {onDeviceNote}</p>
+            <p><b>Files:</b> PDF, JPG, PNG, text, CSV or JSON, up to 5 MB each.</p>
+          </div></details></div>
+      </form>
+    </section>
+    <aside className="ws-ai-rail" aria-label="Connected records and shortcuts">
+      <section><h3>What I can read</h3>
+        {dataAreas.length > 0 ? <ul>{dataAreas.map(([Icon, label]) => <li key={label}><Icon aria-hidden="true"/>{label}</li>)}</ul> : <p>Your records aren’t available right now. Reload the page to reconnect.</p>}
       </section>
-      <aside className="ws-assistant-side-panel" aria-label="Assistant tools and workspace data">
-        <section className="ws-card ws-assistant-side-card ws-assistant-data-card">
-          <div className="ws-assistant-side-heading"><Database/><h3>Available data</h3></div>
-          {availableTools.length ? <><p className="ws-assistant-connection"><i/> Connected to your workspace</p><ul>{dataAreas.map(([Icon, label]) => <li key={label}><CheckCircle2/>{label}</li>)}</ul></> : <p className="ws-assistant-side-empty">Workspace data is not available right now. Reload the page to reconnect.</p>}
-        </section>
-        <section className="ws-card ws-assistant-side-card ws-assistant-actions-card">
-          <div className="ws-assistant-side-heading"><Zap/><h3>Quick actions</h3></div>
-          <div className="ws-assistant-quick-actions">{quickActions.map(([Icon, label, path]) => <button type="button" key={path} onClick={() => navigate(path)}><Icon/><span>{label}</span><ArrowRight/></button>)}</div>
-        </section>
-      </aside>
-    </div>
+      <section><h3>Shortcuts</h3>
+        <div>{quickActions.map(([Icon, label, path]) => <button type="button" key={path} onClick={() => navigate(path)}><Icon aria-hidden="true"/><span>{label}</span><ArrowRight aria-hidden="true"/></button>)}</div>
+      </section>
+    </aside>
   </div>;
 }
 
@@ -1349,7 +1386,7 @@ export default function Workspace({ path, navigate }) {
     const history = retryOptions?.history || assistantMessages;
     setBusy(true); setAssistantResult(null); setQuestion(""); setAssistantFileError("");
     if (useHybridMode) { setDeviceAssistantBusy(false); setDeviceAssistantProgress(0); }
-    setAssistantMessages(previous => [...previous, { role: "user", text: asked, ...(file ? { attachmentName: file.name } : {}) }, { role: "model", text: "", ...(useHybridMode ? { loadingLabel: "Asking Firebase AI; on-device fallback is available" } : {}) }].slice(-20));
+    setAssistantMessages(previous => [...previous, { role: "user", text: asked, ...(file ? { attachmentName: file.name } : {}) }, { role: "model", text: "", ...(useHybridMode ? { loadingLabel: "Thinking" } : file && !useImageMode ? { loadingLabel: "Reading your file" } : {}) }].slice(-20));
     const updateLastReply = (text, extra = {}) => setAssistantMessages(previous => previous.map((message, index) => index === previous.length - 1 ? { ...message, text, ...extra } : message));
     try {
       if (useImageMode) {
@@ -1359,11 +1396,11 @@ export default function Workspace({ path, navigate }) {
       } else {
         if (useHybridMode) {
           const response = await askFirebaseHybrid(asked, updateLastReply, setDeviceAssistantProgress, () => setDeviceAssistantBusy(true));
-          updateLastReply(response.answer, { modeLabel: response.mode === "on-device" ? "ANSWERED ON DEVICE" : "ANSWERED WITH FIREBASE AI", notice: response.notice });
+          updateLastReply(response.answer, { modeLabel: response.mode === "on-device" ? "Answered on this device" : "General answer", notice: response.notice });
           setAssistantResult(response);
         } else {
           const response = await askFirebaseAssistant(asked, history, updateLastReply, file);
-          updateLastReply(response.answer, { notice: response.notice, modeLabel: "WORKSPACE ANSWER · SECURE CLOUD" }); setAssistantResult(response);
+          updateLastReply(response.answer, { notice: response.notice, modeLabel: file ? "From your attached file" : "From your workspace records" }); setAssistantResult(response);
         }
       }
       setAssistantFile(null);
@@ -1371,13 +1408,12 @@ export default function Workspace({ path, navigate }) {
       const friendly = useHybridMode && !navigator.onLine
         ? "You’re offline and Chrome’s local model isn’t ready yet. Reconnect once to prepare it, then you can ask general questions offline."
         : friendlyAssistantError(error, useImageMode ? "image" : "chat");
-      updateLastReply(friendly, { ...(useHybridMode ? { modeLabel: "HYBRID ASSISTANT", notice: "The AI service did not respond. This general question did not include your workspace records." } : {}), retryOptions: { question: asked, file, imageMode: useImageMode, history } });
+      updateLastReply(friendly, { ...(useHybridMode ? { notice: "The AI service did not respond. This general question did not include your workspace records." } : {}), retryOptions: { question: asked, file, imageMode: useImageMode, history } });
       setAssistantResult({ answer: friendly, sources: [] });
     } finally {
       setBusy(false);
       if (useHybridMode) {
         setDeviceAssistantBusy(false);
-        checkOnDeviceAvailability().then(setDeviceAvailability).catch(() => setDeviceAvailability("unknown"));
       }
     }
   };
