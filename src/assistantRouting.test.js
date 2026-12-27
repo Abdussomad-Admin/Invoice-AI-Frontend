@@ -9,11 +9,13 @@ const isWorkspaceDataQuestion = new Function(`${body}; return isWorkspaceDataQue
 
 test("everyday questions about the user's own business use workspace records", () => {
   for (const question of ["Which customers still owe me money?", "Compare my income and expenses.", "Who owes me?", "Show my sales this month",
-    "How is my business doing?", "Can you predict or forecast my records", "Since I have no overdue can you give my full record for this month"])
+    "How is my business doing?", "Can you predict or forecast my records", "Since I have no overdue can you give my full record for this month",
+    "Who has not paid me yet?", "Did we lose money this month", "Am I doing better than last year?", "Will I have enough cash in the next 30 days?", "total sales so far this month"])
     assert.equal(isWorkspaceDataQuestion(question), true, question);
 });
 
 test("general and advice questions do not use workspace records", () => {
-  for (const question of ["What is an invoice?", "How can I grow my business?", "How do I price my services?", "Explain cash flow", "Write a thank you note"])
+  for (const question of ["What is an invoice?", "How can I grow my business?", "How do I price my services?", "Explain cash flow", "Write a thank you note",
+    "How can I reduce my expenses?", "What should an invoice contain?", "Write a short payment reminder message", "Difference between an invoice and a receipt", "What is profit margin?"])
     assert.equal(isWorkspaceDataQuestion(question), false, question);
 });

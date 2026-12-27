@@ -35,21 +35,26 @@ export async function preloadOnDeviceSdk() {
 }
 
 export function isWorkspaceDataQuestion(question) {
-  const text = String(question || "").toLowerCase();
-  const personalMetric = /\b(?:how much|how many|what did i|what have i|what was my)\b.*\b(?:receive|earn|pay|spend|make|owe|paid|cash|money|invoice|bill)\b/.test(text);
-  if (personalMetric) return true;
-  // Everyday questions about "my" money or business need the records even without words like "invoice".
-  const seeksAdvice = /\b(?:what (?:is|are) (?:an?|the)\b|explain|define|how (?:can|could|should|do|would) (?:i|we)|how to|tips?|advice|ideas?)\b/.test(text);
-  const ownBusiness = /\b(?:my|our|me|us|this business|this workspace)\b/.test(text);
-  const businessTopic = /\b(?:records?|sales|business|financ(?:e|es|ial|ials)|forecast|predict|overdue|owes?|owed|owing|debts?|debtors?|money|transactions?|reports?|earnings|spending|costs?)\b/.test(text);
-  if (ownBusiness && businessTopic && !seeksAdvice) return true;
-  const record = /\b(?:invoices?|payments?|clients?|customers?|suppliers?|bills?|revenue|income|expenses?|profit|cash flow|balances?|bank statement|receivables?|payables?)\b/.test(text);
-  if (!record) return false;
-  const personal = /\b(?:my|our|workspace|business records?|this business|for this account)\b/.test(text);
-  const lookup = /\b(?:which|show|list|find|check|review|summari[sz]e|compare|total|count|how many|how much|overdue|outstanding|unpaid|pending|received|earned|spent|paid|owed|due)\b/.test(text);
-  const period = /\b(?:this|last|current|previous)\s+(?:month|week|quarter|year|period)\b/.test(text);
-  const educational = /\b(?:what (?:is|are)|explain|define|how (?:do|does) .{0,50} work|how to|how can i|how do i)\b/.test(text);
-  return personal || lookup || period || !educational;
+  const text = String(question || "").toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+  const own = /\b(?:i|we|my|our|me|us|mine|ours|this business|the business|this workspace)\b/.test(text);
+  const period = /\b(?:this|last|next|current|previous|past)\s+(?:\d+\s+)?(?:days?|weeks?|months?|quarters?|years?|period)\b|\b(?:today|yesterday|so far|20\d\d|january|february|march|april|june|july|august|september|october|november|december)\b/.test(text);
+  const topic = /\b(?:inv(?:oice|iose|oise)s?|payments?|clients?|cust(?:o)?mers?|suppliers?|vendors?|bills?|revenue|income|expenses?|profits?|sales|cash|money|balances?|bank statement|receivables?|payables?|debts?|debtors?|earnings|spending|costs?|transactions?|records?|reports?|financ(?:e|es|ial|ials)|forecast|overdue)\b/.test(text);
+  const debt = /\b(?:owes?|owed|owing|unpaid|overdue|outstanding|past due|debtors?)\b|\b(?:not|never|yet to|hasn't|haven't|didn't)\s+(?:yet\s+)?(?:pay|paid|settled?)\b/.test(text);
+  const performance = /\b(?:los[et]|losing|loss|gain(?:ed|ing)?|ma[dk]e|making|earn(?:ed|ing)?|spen[dt]|overspen[dt]|profitable|grow(?:n|ing)?|better|worse|up or down|perform(?:ed|ing)?|doing)\b/.test(text);
+
+  // Writing tasks and "how should I" advice stay general, even when they mention customers or invoices.
+  const writing = /^(?:please |pls |can you |help me )?(?:write|draft|compose|translate|suggest|create|design)\b/.test(text);
+  const advice = /\bhow (?:can|could|should|would|to|often|long)\b|\bhow do (?!my\b|our\b)|\b(?:tips?|advice|ideas?)\b|^why\b|\bbest way\b/.test(text)
+    || (/\bshould\b/.test(text) && !/^(?:who|which)\b/.test(text))
+    || /^can (?:i|we) (?!afford|cover|pay)/.test(text);
+  if (writing || advice) return own && period && topic && !/\bhow (?:can|could|should|do|would|to)\b/.test(text);
+
+  // Definitions and yes/no questions about things in general need no records unless they are about this business.
+  const definition = /^what (?:is|are) (?:gross |net )?(?:profit|revenue|income|cash|expenses?|receivables?|payables?|invoices?|balances?)\b|\b(?:what (?:is|are) an?|what does .* mean|meaning of|difference between|explain|define|wetin be)\b/.test(text);
+  const generalFact = /^(?:is|are|does|do|can) (?!i\b|we\b|my\b|our\b|any|there\b|the business\b|this business\b)/.test(text);
+  if ((definition || generalFact) && !own && !period) return false;
+
+  return debt || topic || (own && performance);
 }
 
 async function getHybridModel() {
