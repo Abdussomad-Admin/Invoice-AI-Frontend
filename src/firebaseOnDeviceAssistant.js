@@ -35,26 +35,43 @@ export async function preloadOnDeviceSdk() {
 }
 
 export function isWorkspaceDataQuestion(question) {
-  const text = String(question || "").toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
-  const own = /\b(?:i|we|my|our|me|us|mine|ours|this business|the business|this workspace)\b/.test(text);
-  const period = /\b(?:this|last|next|current|previous|past)\s+(?:\d+\s+)?(?:days?|weeks?|months?|quarters?|years?|period)\b|\b(?:today|yesterday|so far|20\d\d|january|february|march|april|june|july|august|september|october|november|december)\b/.test(text);
-  const topic = /\b(?:inv(?:oice|iose|oise)s?|payments?|clients?|cust(?:o)?mers?|suppliers?|vendors?|bills?|revenue|income|expenses?|profits?|sales|cash|money|balances?|bank statement|receivables?|payables?|debts?|debtors?|earnings|spending|costs?|transactions?|records?|reports?|financ(?:e|es|ial|ials)|forecast|overdue)\b/.test(text);
+  // Returns false only when a question is clearly general. The records assistant can also answer general
+  // questions, but the general assistant can never see records, so an unclear question goes to the records.
+  const text = String(question || "").toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:please|pls|abeg|kindly|ok|okay|so|and|also|hi|hello|hey)[, ]+)+/, "")
+    .replace(/\blike (?:i am|i'm) .*$/, "");
+  // "Give me" and "help me" are not about the user's own business.
+  const subject = text.replace(/\b(?:help|give|tell|show|send|teach|let|remind) (?:me|us)\b/g, " ");
+  const own = /\b(?:i|we|my|our|me|us|mine|ours|this business|the business|this workspace)\b/.test(subject);
+  const period = /\b(?:this|last|next|current|previous|past|coming)\s+(?:\d+\s+|few\s+)?(?:days?|weeks?|months?|quarters?|years?|period)\b|\b(?:today|yesterday|tomorrow|so far|year ends?|end of (?:the )?(?:month|year)|20\d\d|january|february|march|april|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(text);
+  const topic = /\b(?:inv(?:oice|iose|oise)s?|payments?|clients?|cust(?:o)?mers?|suppliers?|vendors?|bills?|revenue|income|expenses?|profits?|sales|cash|money|balances?|bank statement|receivables?|payables?|debts?|debtors?|earnings|spending|costs?|transactions?|records?|reports?|financ(?:e|es|ial|ials)|forecast|overdue|business|market)\b/.test(text);
   const debt = /\b(?:owes?|owed|owing|unpaid|overdue|outstanding|past due|debtors?)\b|\b(?:not|never|yet to|hasn't|haven't|didn't)\s+(?:yet\s+)?(?:pay|paid|settled?)\b/.test(text);
-  const performance = /\b(?:los[et]|losing|loss|gain(?:ed|ing)?|ma[dk]e|making|earn(?:ed|ing)?|spen[dt]|overspen[dt]|profitable|grow(?:n|ing)?|better|worse|up or down|perform(?:ed|ing)?|doing)\b/.test(text);
+  const someonePaid = /^(?:did|has|have) .*\b(?:pay|paid|settled?|sent)\b/.test(text);
 
-  // Writing tasks and "how should I" advice stay general, even when they mention customers or invoices.
-  const writing = /^(?:please |pls |can you |help me )?(?:write|draft|compose|translate|suggest|create|design)\b/.test(text);
-  const advice = /\bhow (?:can|could|should|would|to|often|long)\b|\bhow do (?!my\b|our\b)|\b(?:tips?|advice|ideas?)\b|^why\b|\bbest way\b/.test(text)
-    || (/\bshould\b/.test(text) && !/^(?:who|which)\b/.test(text))
-    || /^can (?:i|we) (?!afford|cover|pay)/.test(text);
-  if (writing || advice) return own && period && topic && !/\bhow (?:can|could|should|do|would|to)\b/.test(text);
+  // Greetings and questions about the assistant.
+  if (/^(?:good (?:morning|afternoon|evening|day|night)|hi|hello|hey|thanks|thank you|who are you|how are you|what can you do)\b/.test(text) && !topic && !debt) return false;
 
-  // Definitions and yes/no questions about things in general need no records unless they are about this business.
-  const definition = /^what (?:is|are) (?:gross |net )?(?:profit|revenue|income|cash|expenses?|receivables?|payables?|invoices?|balances?)\b|\b(?:what (?:is|are) an?|what does .* mean|meaning of|difference between|explain|define|wetin be)\b/.test(text);
-  const generalFact = /^(?:is|are|does|do|can) (?!i\b|we\b|my\b|our\b|any|there\b|the business\b|this business\b)/.test(text);
-  if ((definition || generalFact) && !own && !period) return false;
+  // Writing tasks, unless the thing to produce is a report on the business.
+  const report = /\b(?:reports?|summary|breakdown|overview|statement|table|list) (?:of|for|on|showing)\b/.test(text) && (own || period);
+  if (/^(?:can you |could you |help me |help us )*(?:write|rewrite|draft|compose|translate|rephrase|reword|reply|suggest|create|design|make (?:me )?an?)\b|\b(?:template|slogan|caption|sample|example)\b/.test(text) && !report) return false;
 
-  return debt || topic || (own && performance);
+  // Asking what to do or how something is done. "Who should I call first?" and "What should I expect?" need records.
+  const howTo = /\bhow (?:can|could|should|would|to|often|long)\b|\bhow do (?!my\b|our\b)|\bhow does an?\b/.test(text);
+  const advice = howTo || /\b(?:tips?|advice|ideas?)\b|^why\b|\bbest way\b|^when should\b|^do (?:i|we) need (?:an?|to)\b|^what happens (?:if|when)\b|^what (?:\w+ )?should (?:i|we) (?:say|do|ask|write|charge|know)\b/.test(text)
+    || (/\bshould\b/.test(text) && !/^(?:who|which|what) .*\bshould (?:i|we)\b/.test(text))
+    || /^can (?:i|we) (?!afford|cover|pay|settle|meet)/.test(text);
+  if (advice) return own && period && topic && !howTo;
+
+  // Meanings and facts about things in general, when nothing ties them to this business or a date.
+  if (!own && !period) {
+    const definition = /^what (?:is|are) (?:gross |net )?(?:profit|revenue|income|cash|expenses?|receivables?|payables?|invoices?|balances?)\b|\b(?:what (?:is|are) (?:an?|the (?:difference|types?|kinds?|risks?|benefits?|meaning|purpose|best|rules?)|some|good|common)|what does .* mean|what counts as|meaning of|difference between|explain|define|tell me about|wetin be|which is better)\b/.test(text);
+    const generalFact = /^(?:is|are|does|do|can) (?!any|there\b|everyone\b|everybody\b)/.test(text)
+      || /^what (?:do|does|questions)\b/.test(text)
+      || /^who (?:invented|created|started|pays|should|can|must)\b/.test(text);
+    if (definition || generalFact) return false;
+  }
+
+  return own || period || debt || topic || someonePaid;
 }
 
 async function getHybridModel() {
